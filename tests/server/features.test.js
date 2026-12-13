@@ -2,21 +2,29 @@ const path = require("node:path");
 const ROOT = path.resolve(__dirname, "..", "..");
 const FB = process.env.FAKE_PS_DIR;                      // where the fake PowerShell logs and reads its switches
 const TMP = process.env.TEST_TMP || require("node:os").tmpdir();
-const { spawn } = require("node:child_process"); const fs = require("node:fs"); const http = require("node:http");
+const { spawn } = require("node:child_process"); const fs = require("node:fs");
+const { createTlsIdentity, serverEnvironment, requestHttps, setPasscode } = require("./test-utils");
 let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? "PASS " : "FAIL ") + m); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rd = f => fs.existsSync(FB + "/" + f) ? fs.readFileSync(FB + "/" + f, "utf8").trim().split("\n").filter(Boolean) : [];
 function boot(port, extraEnv = {}) {
-  fs.rmSync(path.join(TMP, "local" + port), { recursive: true, force: true });
-  const env = { ...process.env, PATH: FB + ":" + process.env.PATH, LOCALAPPDATA: path.join(TMP, "local" + port), PORT: String(port), REMOTE_MEDIA_PIN: "222222", ...extraEnv };
+  const localDir = path.join(TMP, "local" + port);
+  fs.rmSync(localDir, { recursive: true, force: true });
+  const identity = createTlsIdentity(path.join(TMP, "tls-" + port));
+  const env = { ...serverEnvironment({ fakeDir: FB, localDir, port, identity }), ...extraEnv };
   const srv = spawn("node", ["server.js"], { cwd: ROOT, env }); let log = ""; srv.stdout.on("data", d => log += d); srv.stderr.on("data", d => log += d);
-  const raw = (path, { method = "GET", headers = {}, body } = {}) => new Promise((res, rej) => { const r = http.request({ host: "127.0.0.1", port, path, method, headers }, x => { let b = ""; x.on("data", c => b += c); x.on("end", () => { let j; try { j = JSON.parse(b) } catch {} res({ status: x.statusCode, json: j, text: b }) }) }); r.on("error", rej); if (body) r.write(body); r.end(); });
+  const raw = (requestPath, options) => requestHttps(port, requestPath, options);
   const api = { token: null, srv, get log() { return log; },
+    port, setupPort: port + 1,
     call: (p, o = {}) => raw(p, { ...o, headers: { "Content-Type": "application/json", ...(api.token ? { Authorization: "Bearer " + api.token } : {}), ...(o.headers || {}) } }),
     ctl: (b) => api.call("/api/control", { method: "POST", body: JSON.stringify(b) }), raw };
   return api;
 }
-async function pair(s) { await sleep(1300); s.token = (await s.raw("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: "222222" }) })).json.token; }
+async function pair(s) {
+  await sleep(1300);
+  await setPasscode(s.setupPort, "222222");
+  s.token = (await s.raw("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passcode: "222222" }) })).json.token;
+}
 (async () => {
   for (const f of ["calls.log", "worker.log", "starts.log", "state.extra", "input.fail", "selftest.blocked"]) fs.rmSync(FB + "/" + f, { force: true });
   let s = boot(18771); await pair(s);
@@ -80,13 +88,13 @@ async function pair(s) { await sleep(1300); s.token = (await s.raw("/api/pair", 
 
   // ---- the phone UI is split into scripts: every one must be served ----
   const index = await s.raw("/"); const srcs = [...index.text.matchAll(/<script src="(\/js\/[a-z]+\.js)"/g)].map(m => m[1]);
-  ok(srcs.length === 12, "index.html loads 12 feature scripts (" + srcs.length + ")");
+  ok(srcs.length === 13, "index.html loads 13 feature scripts (" + srcs.length + ")");
   const served = await Promise.all(srcs.map(src => s.raw(src)));
   ok(served.every(r => r.status === 200 && r.text.length > 20), "every script is served");
   ok((await s.raw("/js/..%2fserver.js")).status !== 200 && (await s.raw("/app.js")).status === 404, "no path escape, and the old monolith is gone");
 
   // ---- other devices ----
-  const t2 = (await s.raw("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: "222222" }) })).json.token;
+  const t2 = (await s.raw("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passcode: "222222" }) })).json.token;
   r = await s.call("/api/unpair-others", { method: "POST", body: "{}" }); ok(r.json.removed === 1, "sign out other devices removes 1");
   ok((await s.raw("/api/state", { headers: { Authorization: "Bearer " + t2 } })).status === 401 && (await s.call("/api/state")).status === 200, "the other phone is signed out, this one stays");
   s.srv.kill(); await sleep(200);

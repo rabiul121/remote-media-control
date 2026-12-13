@@ -4,51 +4,58 @@ const FB = process.env.FAKE_PS_DIR;                      // where the fake Power
 const TMP = process.env.TEST_TMP || require("node:os").tmpdir();
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
-const http = require("node:http");
-const PORT = 18765, PIN = "123456";
-const env = { ...process.env, PATH: FB + ":" + process.env.PATH, LOCALAPPDATA: path.join(TMP, "local"), PORT: String(PORT), REMOTE_MEDIA_PIN: PIN };
+const { createTlsIdentity, serverEnvironment, requestHttps, requestSetup, setPasscode } = require("./test-utils");
+const PORT = 18765, SETUP_PORT = PORT + 1, PASSCODE = "123456";
+const identity = createTlsIdentity(path.join(TMP, "tls-core"));
+const env = serverEnvironment({ root: ROOT, fakeDir: FB, localDir: path.join(TMP, "local"), port: PORT, setupPort: SETUP_PORT, identity });
 fs.rmSync(path.join(TMP, "local"), { recursive: true, force: true }); fs.rmSync(FB + "/calls.log", { force: true });
 const srv = spawn("node", ["server.js"], { cwd: ROOT, env });
 let log = ""; srv.stdout.on("data", d => log += d); srv.stderr.on("data", d => log += d);
 let pass = 0, fail = 0;
 const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? "PASS " : "FAIL ") + m); };
-const raw = (path, { method = "GET", headers = {}, body } = {}) => new Promise((res, rej) => {
-  const r = http.request({ host: "127.0.0.1", port: PORT, path, method, headers }, x => { let b = ""; x.on("data", c => b += c); x.on("end", () => { let j; try { j = JSON.parse(b) } catch {} res({ status: x.statusCode, body: b, json: j, headers: x.headers }) }); });
-  r.on("error", rej); if (body) r.write(body); r.end();
-});
+const raw = (requestPath, options) => requestHttps(PORT, requestPath, options);
 const api = (path, token, opt = {}) => raw(path, { ...opt, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...(opt.headers || {}) } });
 const calls = () => fs.existsSync(FB + "/calls.log") ? fs.readFileSync(FB + "/calls.log", "utf8").trim().split("\n") : [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   await sleep(1200);
-  ok(log.includes("Pairing code: " + PIN), "server starts with the supplied 6-digit code");
+  await setPasscode(SETUP_PORT, PASSCODE);
+  ok(log.includes("HTTPS receiver: https://localhost:" + PORT), "server starts its HTTPS listener");
   ok(fs.existsSync(path.join(TMP, "local", "RemoteMediaControl", "listener.pid")), "pid file written once listening");
 
   // --- crash regressions ---
   let r = await raw("/%"); ok(r.status === 400, "GET /% -> 400 (used to crash the process) got " + r.status);
   r = await raw("/%00"); ok(r.status === 400, "GET /%00 -> 400 got " + r.status);
-  r = await raw("/"); ok(r.status === 200 && r.headers["x-content-type-options"] === "nosniff", "index served with nosniff");
+  r = await raw("/"); ok(r.status === 200 && r.headers["x-content-type-options"] === "nosniff", "index served over HTTPS with nosniff");
   r = await raw("/..%2fserver.js"); ok(r.status === 403 || r.status === 404, "path traversal blocked: " + r.status);
   r = await raw("/api/pair", { method: "POST", body: "x".repeat(9000) }).catch(() => ({ status: "closed" }));
   ok(r.status === 400 || r.status === "closed", "oversized body rejected: " + r.status);
   ok(!srv.killed && srv.exitCode === null, "server still alive after hostile requests");
 
-  // --- DNS-rebinding guard on the QR endpoint ---
-  r = await raw("/api/pair-qr", { headers: { Host: "evil.example:" + PORT } }); ok(r.status === 403, "pair-qr refuses a non-loopback Host header: " + r.status);
-  r = await raw("/api/pair-qr", { headers: { Host: "127.0.0.1:" + PORT } }); ok(r.status !== 403, "pair-qr allowed for 127.0.0.1 Host: " + r.status);
+  // --- loopback setup restrictions ---
+  r = await raw("/passcode"); ok(r.status === 404, "LAN HTTPS listener does not expose passcode setup");
+  r = await requestSetup(SETUP_PORT, "/passcode", { headers: { Host: "evil.example:" + SETUP_PORT } });
+  ok(r.status === 403, "loopback setup rejects an untrusted Host header: " + r.status);
+  r = await requestSetup(SETUP_PORT, "/passcode", { headers: { Host: "127.0.0.1:" + SETUP_PORT } });
+  ok(r.status === 200, "loopback setup page is served on 127.0.0.1");
+  r = await requestSetup(SETUP_PORT, "/local/passcode", {
+    method: "POST", headers: { Host: "127.0.0.1:" + SETUP_PORT, Origin: "http://evil.example", "Content-Type": "application/json" },
+    body: JSON.stringify({ passcode: "6543", confirmation: "6543" }),
+  });
+  ok(r.status === 403, "passcode changes reject an untrusted Origin");
 
   // --- pairing + brute-force limiter ---
   let bad;
-  for (let i = 0; i < 8; i++) bad = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ pin: "000000" }) });
-  ok(bad.status === 401, "8th wrong code is still a 401");
-  r = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ pin: PIN }) });
-  ok(r.status === 429 && r.headers["retry-after"], "after 8 failures even the right code is locked out (429 + Retry-After)");
+  for (let i = 0; i < 5; i++) bad = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ passcode: "000000" }) });
+  ok(bad.status === 429, "fifth wrong passcode starts lockout");
+  r = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ passcode: PASSCODE }) });
+  ok(r.status === 429 && r.headers["retry-after"], "correct passcode is blocked during lockout (429 + Retry-After)");
   // restart-free way to get a token for the rest: use a different source IP is impossible on loopback, so restart the server
   srv.kill(); await sleep(400);
   const srv2 = spawn("node", ["server.js"], { cwd: ROOT, env }); srv2.stderr.on("data", d => log += d); srv2.stdout.on("data", d => log += d);
   await sleep(1200);
-  r = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ pin: "" }) }); ok(r.status === 401, "empty code rejected");
-  r = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ pin: PIN }) }); ok(r.status === 200 && r.json.token, "correct code pairs");
+  r = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ passcode: "" }) }); ok(r.status === 401, "empty passcode rejected");
+  r = await api("/api/pair", null, { method: "POST", body: JSON.stringify({ passcode: PASSCODE }) }); ok(r.status === 200 && r.json.token, "correct passcode pairs");
   const token = r.json.token;
 
   // --- apps API ---

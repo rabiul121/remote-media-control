@@ -1,29 +1,25 @@
 // Settings that never change while the server runs.
 const path = require("node:path");
 const os = require("node:os");
-const crypto = require("node:crypto");
 
 const ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.PORT || 8765);
 const HOST = process.env.HOST || "0.0.0.0";
+const SETUP_PORT = Number(process.env.SETUP_PORT || (PORT < 65535 ? PORT + 1 : 0));
+const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 18768);
 const VERSION = require(path.join(ROOT, "package.json")).version;
-
-// A missing or short code would be trivially guessable, so anything that is not
-// exactly six digits is replaced by a random one.
-const PIN = (() => {
-  const supplied = String(process.env.REMOTE_MEDIA_PIN || process.argv[2] || "")
-    .replace(/\D/g, "")
-    .slice(0, 6);
-  return supplied.length === 6 ? supplied : crypto.randomInt(100000, 1000000).toString();
-})();
 
 const runtimeDir = path.join(process.env.LOCALAPPDATA || os.tmpdir(), "RemoteMediaControl");
 
 module.exports = {
-  ROOT, PORT, HOST, PIN, VERSION, runtimeDir,
+  ROOT, PORT, HOST, SETUP_PORT, DISCOVERY_PORT, VERSION, runtimeDir,
   pidFile: path.join(runtimeDir, "listener.pid"),
   sessionFile: path.join(runtimeDir, "paired-devices.json"),
+  passcodeFile: path.join(runtimeDir, "pairing-passcode.json"),
+  tlsPfxFile: path.join(runtimeDir, "receiver-identity.pfx"),
+  tlsCertificateFile: path.join(runtimeDir, "receiver-certificate.der"),
   settingsFile: path.join(runtimeDir, "settings.json"),
+  transferSettingsFile: path.join(runtimeDir, "transfer-settings.json"),
   windowsDir: path.join(ROOT, "windows"),
   publicDir: path.join(ROOT, "public"),
   players: ["vlc", "musicbee", "potplayer", "mpc-hc", "mpc-hc64", "wmplayer"],

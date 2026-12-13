@@ -54,18 +54,19 @@
         <h1>Your listening,<br /><em>within reach.</em></h1>
         <p class="intro">
           Control playback and volume on your Windows PC from this device. Enter
-          the pairing code shown in the host window.
+          the passcode set in the local receiver setup page.
         </p>
         <form id="pair-form">
-          <label for="pin">6-DIGIT PAIRING CODE</label>
+          <label for="pin">4–8 DIGIT PASSCODE</label>
           <div class="pair-entry">
             <input
               id="pin"
-              name="pin"
+              name="passcode"
               inputmode="numeric"
-              pattern="[0-9]{6}"
-              maxlength="6"
-              autocomplete="one-time-code"
+              pattern="[0-9]{4,8}"
+              minlength="4"
+              maxlength="9"
+              autocomplete="current-password"
               placeholder="000 000"
               required
             /><button class="primary" type="submit">
@@ -76,7 +77,7 @@
         </form>
         <div class="pair-note">
           <span class="lock">⌑</span
-          ><span>Only devices with your one-time host code can connect.</span>
+          ><span>Only paired devices can use the receiver controls.</span>
         </div>
       </section>
       <section id="remote-view" class="remote-view hidden">
@@ -94,6 +95,9 @@
             </button>
             <button class="home-tile" data-go-page="files">
               <span class="home-tile-icon">▤</span><span>Files</span>
+            </button>
+            <button class="home-tile" data-go-page="transfer">
+              <span class="home-tile-icon">⇄</span><span>Transfer</span>
             </button>
             <button class="home-tile" data-go-page="apps">
               <span class="home-tile-icon">▦</span><span>Apps</span>
@@ -427,6 +431,84 @@
                   × Close Explorer
                 </button>
               </div>
+            </div>
+          </section>
+        </div>
+        <div class="page-panel" data-page-panel="transfer">
+          <section class="card transfer-card">
+            <div class="section-head">
+              <div>
+                <div class="eyebrow">TRANSFER &amp; STREAM</div>
+                <h2>Move and play files</h2>
+              </div>
+              <button id="transfer-refresh" class="icon-button" title="Refresh folder" aria-label="Refresh folder">↻</button>
+            </div>
+            <p class="transfer-help">Browse laptop files or send phone files to the PC share.</p>
+            <div class="transfer-primary-actions">
+              <div id="transfer-pc-tab" class="transfer-tab active" role="heading" aria-level="3">Browse PC Files</div>
+              <button id="transfer-upload" class="action-button primary" type="button" disabled>Send files to PC</button>
+            </div>
+            <div id="transfer-progress-row" class="transfer-progress-row hidden">
+              <progress id="transfer-progress" max="100" value="0" aria-label="Transfer progress"></progress>
+              <button id="transfer-cancel" class="action-button hidden" type="button">Cancel</button>
+              <button id="transfer-retry" class="action-button hidden" type="button">Retry failed</button>
+            </div>
+            <div class="transfer-destination"><span id="transfer-destination">To PC share: loading…</span><span id="transfer-connection" role="status">Checking connection…</span></div>
+            <div id="transfer-status" class="transfer-status" role="status" aria-live="polite">Loading laptop files…</div>
+            <div id="transfer-player" class="transfer-player hidden">
+              <div id="transfer-playing-name" class="transfer-playing-name"></div>
+              <img id="transfer-image-preview" class="hidden" alt="Selected laptop photo preview" />
+              <video id="transfer-video" controls playsinline preload="none" class="hidden"></video>
+              <audio id="transfer-audio" controls preload="none" class="hidden"></audio>
+            </div>
+            <details class="transfer-shortcuts">
+              <summary>Recent and starred PC files</summary>
+              <div id="transfer-shortcut-list" class="transfer-list"></div>
+            </details>
+            <details id="transfer-share-options" class="transfer-share-options">
+              <summary>Share folders and access</summary>
+              <div class="transfer-share-settings">
+                <div class="transfer-share-row">
+                  <span>PC share folder</span>
+                  <strong id="transfer-pc-share-label">Loading…</strong>
+                  <button id="transfer-set-pc-share" class="action-button" type="button" disabled>Use current PC folder</button>
+                  <label><input id="transfer-pc-read" type="checkbox" checked /> Allow opening / copying PC files</label>
+                  <label><input id="transfer-pc-write" type="checkbox" checked /> Allow sending files to PC</label>
+                </div>
+                <div class="transfer-share-row">
+                  <span>Mobile share folder</span>
+                  <strong id="transfer-mobile-share-label">Not selected</strong>
+                  <button id="transfer-set-mobile-share" class="action-button" type="button">Choose / change</button>
+                  <label><input id="transfer-mobile-write" type="checkbox" checked /> Allow saving PC files to mobile</label>
+                </div>
+              </div>
+            </details>
+            <input id="transfer-file-input" type="file" class="hidden" multiple />
+            <div class="transfer-file-filters">
+              <input id="transfer-search" type="search" placeholder="Search files in this folder" aria-label="Search current folder" />
+              <select id="transfer-category" aria-label="Filter by file type">
+                <option value="all">All file types</option>
+                <option value="Video">Video</option>
+                <option value="Audio">Audio</option>
+                <option value="Photos">Photos</option>
+                <option value="Documents">Documents</option>
+                <option value="Archives">Archives</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div id="transfer-pc-browser" class="transfer-browser">
+              <div class="transfer-toolbar">
+                <button id="transfer-drives" class="action-button" type="button">Drives</button>
+                <button id="transfer-up" class="action-button" type="button" disabled aria-label="Go up one folder">↑ Up</button>
+                <div id="transfer-breadcrumbs" aria-label="PC folder path">PC files</div>
+              </div>
+            </div>
+            <div id="transfer-selection" class="transfer-selection hidden">
+              <span id="transfer-selection-count">0 selected</span>
+              <button id="transfer-bulk-action" class="action-button" type="button">Copy selected</button>
+            </div>
+            <div id="transfer-list" class="transfer-list">
+              <div class="file-empty">Loading drives…</div>
             </div>
           </section>
         </div>
@@ -842,6 +924,7 @@
     <script src="/js/mouse.js" defer></script>
     <script src="/js/playback.js" defer></script>
     <script src="/js/files.js" defer></script>
+    <script src="/js/transfers.js" defer></script>
     <script src="/js/apps.js" defer></script>
     <script src="/js/browser.js" defer></script>
     <script src="/js/tools.js" defer></script>

@@ -292,6 +292,11 @@ if ($Action -eq 'control') {
       $handle
       return
     }
+    'openTransferFile' {
+      $file=[string]$payload.path
+      if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw 'That file is not available.'}
+      Start-Process -FilePath $file | Out-Null
+    }
     'openFolder' { $folder=[string]$payload.path; if(!(Test-Path -LiteralPath $folder -PathType Container)){throw 'That folder is not available.'}; $before=Get-CurrentWindow; $launched=Start-Process -FilePath explorer.exe -ArgumentList ('"'+$folder.Replace('"','\"')+'"') -PassThru; $handle=Wait-OpenedWindow ([long]$before.handle) ([string]$before.title) $launched; $handle; return }
     'seekForward' { Send-PlayerSeek $player 0x27 1 }
     'seekBackward' { Send-PlayerSeek $player 0x25 1 }

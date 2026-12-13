@@ -1,1 +1,1 @@
-module.exports = [...require("./pair"), ...require("./state"), ...require("./library"), ...require("./control"), ...require("./admin")];
+module.exports = [...require("./pair"), ...require("./state"), ...require("./library"), ...require("./transfers"), ...require("./control"), ...require("./admin")];

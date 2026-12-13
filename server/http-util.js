@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const net = require("node:net");
 const { publicDir } = require("./config");
 
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json; charset=utf-8" };
@@ -28,22 +29,33 @@ function readBody(req) {
 }
 const clientIp = (req) => (req.socket.remoteAddress || "").replace(/^::ffff:/, "");
 const isLoopback = (req) => ["127.0.0.1", "::1"].includes(clientIp(req));
-// DNS rebinding lets a web page in the PC's own browser reach 127.0.0.1 under an attacker's hostname,
-// so the QR request also requires a Host header that names the loopback address itself.
-const hasLoopbackHost = (req) => ["localhost", "127.0.0.1", "[::1]"].includes(String(req.headers.host || "").toLowerCase().replace(/:\d+$/, ""));
 
 function localAddresses() {
-  const rank = (name) => (/wi-?fi|wlan|wireless/i.test(name) ? 0 : /^ethernet$/i.test(name) ? 1 : 2);
-  return Object.entries(os.networkInterfaces())
-    .flatMap(([name, entries]) => (entries || []).filter((x) => x && x.family === "IPv4" && !x.internal).map((x) => ({ address: x.address, rank: rank(name) })))
+  return addressesFromInterfaces(os.networkInterfaces());
+}
+
+function addressesFromInterfaces(interfaces) {
+  const rank = (name) => (/wi-?fi|wlan|wireless/i.test(name) ? 0 : /ethernet/i.test(name) ? 1 : 2);
+  return Object.entries(interfaces)
+    .flatMap(([name, entries]) => (entries || [])
+      .filter((entry) => entry && (entry.family === "IPv4" || entry.family === 4) && !entry.internal && usableIpv4(entry.address))
+      .map((entry) => ({ address: entry.address, rank: rank(name) })))
     .sort((a, b) => a.rank - b.rank)
-    .map((x) => x.address);
+    .map((entry) => entry.address)
+    .filter((address, index, addresses) => addresses.indexOf(address) === index);
+}
+
+function usableIpv4(address) {
+  if (!net.isIPv4(address)) return false;
+  const [first, second] = address.split(".").map(Number);
+  return first !== 0 && first !== 127 && !(first === 169 && second === 254) &&
+    (first < 224 || first > 239) && address !== "255.255.255.255";
 }
 
 function serveStatic(req, res, url) {
   let rel;
   try {
-    rel = url.pathname === "/" ? "index.html" : url.pathname === "/pair-qr" ? "pair-qr.html" : decodeURIComponent(url.pathname.slice(1));
+    rel = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
   } catch { return json(res, 400, { error: "Bad request." }); }
   if (rel.includes("\0")) return json(res, 400, { error: "Bad request." });
   const file = path.resolve(publicDir, rel);
@@ -55,4 +67,7 @@ function serveStatic(req, res, url) {
   });
 }
 
-module.exports = { json, readBody, clientIp, isLoopback, hasLoopbackHost, localAddresses, serveStatic };
+module.exports = {
+  json, readBody, clientIp, isLoopback, localAddresses,
+  addressesFromInterfaces, usableIpv4, serveStatic,
+};

@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.6.2
+
+- Transfer: removed the non-working Browse Mobile Files tab; placed Browse PC Files beside Send files to PC.
+- UI: fixed small-screen transfer file-name/details overlap and Android content drawing under system status/navigation bars.
+
+## 1.6.1
+
+- Transfer: added a direct Drives shortcut for D: and other mounted PC volumes, multi-file selection, transfer progress/speed, cancel/retry, photo previews, recent/starred files, and connection latency.
+- Transfer: simplified the default PC destination flow and added persisted PC read/write controls plus mobile-share write access.
+
+## 1.6.0
+
+- Transfer: added separate PC/mobile file browsers, default PC and Android shared folders, type filters, and open files in either device's default app.
+- Transfer: added image, document, archive, and additional audio/video MIME support.
+
+## 1.5.1
+
+- Transfer: added external Android media-player support through a temporary loopback proxy that keeps receiver credentials and TLS pinning inside RemoteDeck.
+
+## 1.5.0
+
+- Connection: moved RemoteDeck discovery to UDP 18768 so it can run alongside Readest on UDP 18767.
+- Transfer: added paired-HTTPS phone/laptop file transfers and byte-range audio/video streaming in the Android app.
+
+## 1.4.0
+
+- Connection: added versioned UDP receiver discovery, HTTPS with a persistent SHA-256-pinned certificate, and Wi-Fi/subnet-aware phone address fallback.
+- Pairing: added 4–8 ASCII digit passcodes, salted PBKDF2-HMAC-SHA256 storage, five-failure/60-second lockout, random per-phone credentials, hashed receiver-side credentials, and Android Keystore storage.
+- Setup: replaced tray passcode popups and pairing QR with a browser-based passcode setup page restricted to loopback and validated Host/Origin.
+- Security: documented Private-profile firewall ports and public exposure warnings; LAN control now requires paired credentials over HTTPS.
+
 ## 1.3.0
 
 - Fixed: seeking in a maximized player (MusicBee and others) shrank the window. Only minimized windows are restored now.

@@ -2,20 +2,25 @@ const path = require("node:path");
 const ROOT = path.resolve(__dirname, "..", "..");
 const FB = process.env.FAKE_PS_DIR;                      // where the fake PowerShell logs and reads its switches
 const TMP = process.env.TEST_TMP || require("node:os").tmpdir();
-const { spawn } = require("node:child_process"); const fs = require("node:fs"); const http = require("node:http");
+const { spawn } = require("node:child_process"); const fs = require("node:fs");
+const { createTlsIdentity, serverEnvironment, requestHttps, setPasscode } = require("./test-utils");
 const PORT = 18767, PIN = "654321";
-const env = { ...process.env, PATH: FB + ":" + process.env.PATH, LOCALAPPDATA: path.join(TMP, "local3"), PORT: String(PORT), REMOTE_MEDIA_PIN: PIN };
+const SETUP_PORT = PORT + 1;
+const localDir = path.join(TMP, "local3");
+const identity = createTlsIdentity(path.join(TMP, "tls-input"));
+const env = serverEnvironment({ fakeDir: FB, localDir, port: PORT, setupPort: SETUP_PORT, identity });
 for (const f of ["calls.log", "worker.log", "state.extra"]) fs.rmSync(FB + "/" + f, { force: true }); fs.rmSync(path.join(TMP, "local3"), { recursive: true, force: true });
 const srv = spawn("node", ["server.js"], { cwd: ROOT, env }); let log = ""; srv.stdout.on("data", d => log += d); srv.stderr.on("data", d => log += d);
 let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? "PASS " : "FAIL ") + m); };
-const raw = (path, { method = "GET", headers = {}, body } = {}) => new Promise((res, rej) => { const r = http.request({ host: "127.0.0.1", port: PORT, path, method, headers }, x => { let b = ""; x.on("data", c => b += c); x.on("end", () => { let j; try { j = JSON.parse(b) } catch {} res({ status: x.statusCode, json: j }) }) }); r.on("error", rej); if (body) r.write(body); r.end(); });
+const raw = (requestPath, options) => requestHttps(PORT, requestPath, options);
 let token; const api = (p, o = {}) => raw(p, { ...o, headers: { "Content-Type": "application/json", Authorization: "Bearer " + token } });
 const ctl = body => api("/api/control", { method: "POST", body: JSON.stringify(body) });
 const read = f => (fs.existsSync(FB + "/" + f) ? fs.readFileSync(FB + "/" + f, "utf8").trim().split("\n").filter(Boolean) : []).filter(l => !(f === "worker.log" && l.includes('"action":"configure"')));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   await sleep(1200);
-  token = (await raw("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: PIN }) })).json.token;
+  await setPasscode(SETUP_PORT, PIN);
+  token = (await raw("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passcode: PIN }) })).json.token;
 
   // ---- keyboard goes through the fast worker ----
   let r = await ctl({ action: "keyboardPress", key: "ESCAPE", modifiers: { ctrl: false, alt: false, shift: false, win: false } });

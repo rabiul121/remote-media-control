@@ -24,6 +24,9 @@ const env = { ...process.env, FAKE_PS_DIR: fakeDir, TEST_TMP: work, PWSH: pwsh |
 const jsdomInstalled = fs.existsSync(path.join(here, "node_modules", "jsdom"));
 // when = can this suite run here;  needs = what to install if not
 const suites = [
+  { group: "server", name: "server/security", cmd: process.execPath, args: [path.join(here, "server", "security.test.js")], when: true },
+  { group: "server", name: "server/transfers", cmd: process.execPath, args: [path.join(here, "server", "transfers.test.js")], when: true },
+  { group: "server", name: "server/transfer-settings", cmd: process.execPath, args: [path.join(here, "server", "transfer-settings.test.js")], when: true },
   ...["pages", "drag", "keyboard", "tools"].map((n) => ({ group: "client", name: `client/${n}`, cmd: process.execPath, args: [path.join(here, "client", `${n}.test.js`)], when: jsdomInstalled, needs: "jsdom: run `cd tests && npm install`" })),
   ...["core", "input", "features"].map((n) => ({ group: "server", name: `server/${n}`, cmd: process.execPath, args: [path.join(here, "server", `${n}.test.js`)], when: !isWindows, needs: "Linux, macOS or WSL" })),
   { group: "windows", name: "windows/syntax (parse, compile, C# 5)", cmd: pwsh, args: ["-NoProfile", "-File", path.join(here, "windows", "syntax.test.ps1")], when: !!pwsh, needs: "PowerShell 7 (pwsh)" },

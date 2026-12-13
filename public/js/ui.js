@@ -31,7 +31,8 @@ function disconnect(callApi = true) {
   if (callApi && token)
     request("/api/unpair", { method: "POST" }).catch(() => {});
   token = "";
-  localStorage.removeItem(tokenKey);
+  if (secureCredential) secureCredential.clearToken();
+  else localStorage.removeItem(tokenKey);
   clearInterval(timer);
   if (dragging) endDrag();
   clearModifiers(true);

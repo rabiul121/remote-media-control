@@ -11,11 +11,11 @@ RemoteDeck is an Android remote and a Windows tray receiver for media playback, 
 ## Install and pair
 
 1. Run `setup.bat` and choose **1. Install and start**. This installs the Node dependency and creates Desktop, Start menu, and sign-in Startup shortcuts. The receiver runs in the system tray without an open terminal.
-2. Right-click the RemoteDeck tray icon and choose **Show pairing QR...**.
-3. Install the Android APK and tap **Scan pairing QR**. Manual connection is also available with separate IP and port fields.
-4. Keep the phone and PC on the same network. Allow Node.js through Windows Firewall on a private network if prompted.
+2. Right-click the RemoteDeck tray icon and choose **Set / change phone passcode**. A browser page opens on `127.0.0.1`; set a passcode of 4–8 ASCII digits.
+3. Install and open the Android app. Tap **Find laptops**, select this PC, enter the passcode, and connect.
+4. Keep the phone and PC on the same private Wi-Fi. Allow the receiver through Windows Firewall on the **Private** profile only.
 
-The tray menu can show the current IP and pairing code, open the local remote, restart the listener, or exit. The pairing code changes when the receiver starts. Paired devices are remembered by the phone and host, and remain paired for up to a year without use.
+The tray menu can open the local passcode setup page or remote, restart the listener, or exit. Paired phones keep a unique credential in Android Keystore; the receiver stores only its hash. Pairings remain valid for up to a year without use.
 
 `setup.bat` also provides **Uninstall**, **Disable automatic startup only**, **Start the listener now**, and **Exit**. Disabling startup keeps the Desktop and Start menu shortcuts. Uninstall removes shortcuts and stops the receiver while leaving project files and the APK intact.
 
@@ -27,9 +27,15 @@ Build a debug APK with:
 android\build-apk.bat
 ```
 
-The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Android remembers the PC address and pairing token between launches. The bundled QR scanner can pair directly from the tray QR page.
+The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Android remembers the receiver address and TLS fingerprint and protects its pairing credential with Android Keystore. The app discovers receiver addresses by UDP broadcast, prefers the phone's subnet, and pins the receiver certificate before sending passcodes or control requests.
 
 ## Features
+
+### Transfer
+
+- **Browse PC Files** and **Send files to PC** sit side by side. **Drives** is always available in the PC browser, including direct access to D: and other mounted drives. The PC share defaults to `Downloads\RemoteDeck Share`; use the expandable **Share folders and access** section to set the current PC folder as the default. Android asks you to choose a mobile shared folder for PC-to-phone copies.
+- **Send files to PC** targets the default PC folder directly. Android's picker and the browser picker both support selecting multiple files; the transfer queue shows progress and speed, supports cancellation, and lets failed files be retried. On PC files, **Open in PC** uses the file's Windows default app; **Open in Phone** hands the file to an Android app. Photos, documents, archives, audio, and video are listed with type filters; photos can be previewed, audio/video streamed, and PC files starred or revisited from Recent. **Share folders and access** controls PC read/write access and whether PC files can be saved into the mobile share.
+- Transfers use the existing paired, certificate-pinned HTTPS connection (no extra LAN port). Opening a PC file on Android uses a temporary loopback-only URL and a foreground service; the phone credential is never passed to the player. Large files stream without being loaded into app memory; uploads are limited to 20 GiB and will not overwrite a same-named PC file.
 
 ### Playback
 
@@ -83,13 +89,21 @@ The APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Andro
 
 ## Configuration
 
-The receiver listens on port `8765` on the local network by default. Set the `PORT` environment variable before starting it to use another port. The pairing QR and the tray menu links follow the selected port.
+The receiver uses these ports by default:
 
-After 8 wrong pairing codes a device is locked out for 5 minutes.
+- **TCP 8765:** HTTPS receiver; allow inbound connections on the Windows **Private** firewall profile.
+- **UDP 18768:** RemoteDeck local-network discovery; allow inbound UDP on the **Private** profile. This is separate from Readest's UDP 18767 so both receivers can run together.
+- **TCP 8766:** passcode setup and local browser UI, bound to `127.0.0.1` only. Do not add a firewall rule for it.
+
+Set `PORT` to change the HTTPS port; the loopback HTTP port defaults to `PORT + 1` and can be set with `SETUP_PORT`. Set `DISCOVERY_PORT` to change the UDP discovery port. The passcode setup listener validates its loopback Host and Origin and is not exposed to LAN clients.
+
+After five incorrect pairing attempts from an address, pairing is locked for 60 seconds. Passcodes are stored as salted PBKDF2-HMAC-SHA256 hashes; paired credentials are stored as hashes on the receiver.
+
+**Do not port-forward these ports, expose them through UPnP, or make the receiver reachable from the public internet.** Use only a trusted private network. The passcode and certificate pin protect pairing and transport, but they are not a reason to expose a Windows control receiver publicly.
 
 ## Troubleshooting
 
-- If the phone cannot connect, verify the PC’s current IP and port in the tray menu, confirm both devices are on the same network, and allow Node.js through Windows Firewall on a private network.
+- If the phone cannot connect, confirm both devices are on the same Wi-Fi, allow inbound TCP 8765 and UDP 18768 through Windows Firewall on a private network, and make sure wireless client isolation is disabled. The loopback setup port is not a phone connection port.
 - If the Apps list is empty or fails to load, reload it once; listing needs Windows 10 or 11.
 - If the listener will not start, check `%LOCALAPPDATA%\RemoteMediaControl\listener-error.log`; "port already in use" means another copy is running.
 - RemoteDeck finds a running browser by itself (the one in front, otherwise any open Brave, Chrome, Edge or Firefox window), so controls work even for a browser you opened by hand. If they stay unavailable, click the browser window on the PC once or use the **Bring to front** button.

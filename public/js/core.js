@@ -3,11 +3,7 @@
 
 const $ = (s) => document.querySelector(s);
 const tokenKey = "remote-media-token";
-const pairingToken = new URLSearchParams(location.search).get("pair_token");
-if (pairingToken) {
-  localStorage.setItem(tokenKey, pairingToken);
-  history.replaceState(null, "", location.pathname);
-}
+const secureCredential = window.SecureCredential;
 // Settings that belong to this phone (the PC-side ones live on the server).
 const prefsKey = "remote-media-prefs";
 const prefDefaults = { mouseSpeed: 1, scrollSpeed: 1, naturalScroll: true, haptics: false, wake: false, restorePage: true };
@@ -29,7 +25,7 @@ async function updateWakeLock() {
     }
   } catch { wakeLock = null; }
 }
-let token = localStorage.getItem(tokenKey) || "";
+let token = secureCredential ? secureCredential.getToken() : (localStorage.getItem(tokenKey) || "");
 
 let selected = localStorage.getItem("remote-media-player") || "";
 let state = null,
@@ -93,6 +89,7 @@ function showPage(page) {
       "home",
       "playback",
       "files",
+      "transfer",
       "apps",
       "browser",
       "window",
@@ -125,6 +122,8 @@ function showPage(page) {
   }
   if (page === "window" && token) refresh();
   if (page === "apps" && token && !appsLoaded) loadApps();
+  if (page === "transfer" && token) openTransferPage();
+  if (page !== "transfer") stopTransferStream();
   if (page === "tools" && token && !pcSettingsLoaded) loadPcSettings();
   updateWakeLock();
 }
@@ -153,14 +152,19 @@ async function request(url, options = {}) {
 async function pair(e) {
   e.preventDefault();
   $("#pair-error").textContent = "";
-  const pin = $("#pin").value.replace(/\s/g, "");
+  const passcode = $("#pin").value;
+  if (passcode.length < 4 || passcode.length > 8 || /[^0-9]/.test(passcode)) {
+    $("#pair-error").textContent = "Enter 4 to 8 ASCII digits.";
+    return;
+  }
   try {
     const d = await request("/api/pair", {
       method: "POST",
-      body: JSON.stringify({ pin }),
+      body: JSON.stringify({ passcode }),
     });
     token = d.token;
-    localStorage.setItem(tokenKey, token);
+    if (secureCredential) secureCredential.saveToken(token);
+    else localStorage.setItem(tokenKey, token);
     startSession();
   } catch (err) {
     $("#pair-error").textContent = err.message;

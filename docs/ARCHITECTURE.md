@@ -1,13 +1,16 @@
 # Architecture
 
-RemoteDeck is a small Node.js server on the Windows PC and a web page on the phone. The server turns HTTP requests into Windows actions through long-running PowerShell helpers.
+RemoteDeck is a small Node.js HTTPS receiver on the Windows PC and a web page in the Android app. The server turns authenticated requests into Windows actions through long-running PowerShell helpers.
 
 ```
-phone (browser / Android WebView)            Windows PC
-  public/index.html + public/js/*.js  --HTTP-->  server.js -> server/*
+phone (Android WebView)                      Windows PC
+  UDP broadcast discovery  ------------------>  server/discovery.js
+  HTTPS + pinned certificate ---------------->  server.js -> server/*
+  Android external player -- loopback HTTP --> PlayerProxyService -- pinned HTTPS --> server/routes/transfers.js
                                                    |-- windows/host.ps1          (system host: volume, windows, files, apps, power)
                                                    |-- windows/host.ps1 (2nd)    (slow requests: browse, apps, diagnostics)
                                                    `-- windows/input-worker.ps1  (mouse, keys, text)
+  local browser setup (127.0.0.1 only) ------>  server/local-setup.js
 ```
 
 ## Why long-running helpers
@@ -18,19 +21,25 @@ Starting PowerShell and compiling the native C# costs 1-3 seconds. Each helper s
 
 | File | Responsibility |
 |---|---|
-| `main.js` | HTTP listener, routing, pid file |
-| `config.js` | port, pairing code, paths, player and browser lists |
+| `main.js` | HTTPS LAN listener, loopback HTTP listener, routing, pid file |
+| `identity.js` | persistent self-signed TLS identity and SHA-256 fingerprint |
+| `discovery.js` | versioned UDP discovery response and receiver addresses |
+| `local-setup.js` | loopback-only passcode page/API and Host/Origin checks |
+| `passcode.js` | salted PBKDF2-HMAC-SHA256 passcode storage |
+| `attempt-limiter.js` | per-address pairing lockout |
+| `config.js` | listener ports, paths, player and browser lists |
+| `transfer-settings.js` | persistent PC shared-folder location and read/write policy |
 | `json-worker.js` | `JsonLineWorker`: start, queue, time out, restart a PowerShell helper |
 | `system.js` | `ps(action, payload)` for the system hosts, with the one-shot fallback |
 | `input.js` | mouse/keys/text helper, drag release safety net, last error |
-| `sessions.js` | paired phones, pairing code check and rate limit |
+| `sessions.js` | hashed paired-phone credentials, passcode verification, and revocation |
 | `settings.js` | how keys/text are delivered (`settings.json`) |
 | `apps.js` | installed-apps cache; the phone only sees short ids |
 | `runtime.js` | which window each page controls |
-| `http-util.js` | JSON replies, static files, loopback checks |
-| `routes/*.js` | `pair`, `state`, `library` (files, apps), `control`, `admin` (settings, diagnostics, typing test) |
+| `http-util.js` | JSON replies, static files, and local IPv4 interface addresses |
+| `routes/*.js` | `pair`, `state`, `library` (files, apps), `transfers` (shared-folder settings/access, connection ping, open, upload, download, range streaming), `control`, `admin` |
 
-A route is `{ method, path, auth, handler({ req, res, url, body }) }`. Errors thrown by a handler become a JSON error reply.
+A route is `{ method, path, auth, handler({ req, res, url, body }) }`. LAN control and pairing use HTTPS; the passcode setup page and update endpoint are served only from `127.0.0.1`. Errors thrown by a handler become a JSON error reply.
 
 ## Windows layer (`windows/`)
 
@@ -51,7 +60,7 @@ Protocol, one JSON object per line. Host: `{"id","action","payload"}` -> `{"id",
 
 ## Phone UI (`public/js/`)
 
-Plain scripts that share one global scope and load in the order listed in `index.html`: `core` (state, pages, requests), `paint` (state to screen), `session` (polling, commands), then one file per page (`keyboard`, `mouse`, `playback`, `files`, `apps`, `browser`, `tools`), `ui` (chrome, lifecycle), `main` (start). Settings that belong to the phone are in `localStorage` (`remote-media-prefs`).
+Plain scripts that share one global scope and load in the order listed in `index.html`: `core` (state, pages, requests), `paint` (state to screen), `session` (polling, commands), then one file per page (`keyboard`, `mouse`, `playback`, `files`, `transfers`, `apps`, `browser`, `tools`), `ui` (chrome, lifecycle), `main` (start). Android's secure bridge saves laptop files into an Android Storage Access Framework tree selected by the user; its persisted write permission is scoped to that app and selected tree. The Windows share path and access toggles are persisted separately in receiver settings and enforced by transfer routes. Transfer queues move one file at a time, report progress/speed, and support cancel/retry; recent and starred PC file paths are stored locally in the phone WebView. In-app media requests use pinned HTTPS with byte ranges. External PC-file opens use `PlayerProxyService`, which binds an ephemeral HTTP listener to `127.0.0.1`; it forwards only GET/HEAD and Range over the same pinned HTTPS connection, adds the paired credential internally, and stops when the activity returns or after an idle timeout. The random local URL is not a LAN listener and does not expose the receiver credential.
 
 ## Adding a control
 
