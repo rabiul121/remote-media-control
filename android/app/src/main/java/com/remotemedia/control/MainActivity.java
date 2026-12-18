@@ -89,6 +89,7 @@ public class MainActivity extends ComponentActivity {
     private static final int REQUEST_UPLOAD_FILE = 2101;
     private static final int REQUEST_SAVE_FILE = 2102;
     private static final int REQUEST_MOBILE_SHARE_FOLDER = 2103;
+    private static final int REQUEST_UPLOAD_FOLDER = 2104;
     private static final String DISCOVERY_REQUEST = "remote-media-control-discovery-v1";
     private static final String DISCOVERY_TYPE = "remote-media-control-discovery";
     private static final int DISCOVERY_VERSION = 1;
@@ -115,6 +116,7 @@ public class MainActivity extends ComponentActivity {
     private boolean discoveryInProgress;
     private List<DiscoveredReceiver> discoveredReceivers = new ArrayList<>();
     private String pendingUploadDestination;
+    private String pendingUploadFolderDestination;
     private String pendingDownloadPath;
     private String lastUploadDestination;
     private volatile boolean transferCancelRequested;
@@ -782,6 +784,21 @@ public class MainActivity extends ComponentActivity {
             });
         }
 
+        @JavascriptInterface public void pickUploadFolder(String destination) {
+            pendingUploadFolderDestination = destination;
+            runOnUiThread(() -> {
+                try {
+                    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    picker.addCategory(Intent.CATEGORY_DEFAULT);
+                    picker.putExtra(DocumentsContract.EXTRA_PROMPT, "Choose a folder to send");
+                    startActivityForResult(picker, REQUEST_UPLOAD_FOLDER);
+                } catch (Exception error) {
+                    pendingUploadFolderDestination = null;
+                    notifyTransferStatus("Could not open the phone folder picker: " + error.getMessage());
+                }
+            });
+        }
+
         @JavascriptInterface public void downloadFile(String path) {
             pendingDownloadPath = path;
             String filename = path == null ? "" : path.replace('\\', '/');
@@ -890,6 +907,10 @@ public class MainActivity extends ComponentActivity {
 
         @JavascriptInterface public void saveLaptopFileToMobile(String path, String name, String documentId) {
             saveLaptopFileToMobileFolder(path, name, documentId);
+        }
+
+        @JavascriptInterface public void saveLaptopFolderToMobile(String path, String name, String documentId) {
+            saveLaptopFolderToMobileFolder(path, name, documentId);
         }
     }
 
@@ -1022,6 +1043,154 @@ public class MainActivity extends ComponentActivity {
         });
     }
 
+    private void saveLaptopFolderToMobileFolder(String source, String name, String documentId) {
+        executor.execute(() -> {
+            HttpsURLConnection connection = null;
+            int successful = 0;
+            int failed = 0;
+            try {
+                if (!prefs.getBoolean(KEY_MOBILE_SHARE_WRITE, true))
+                    throw new IllegalStateException("Saving folders to the mobile share is turned off.");
+                Uri tree = mobileShareTree();
+                if (tree == null) throw new IllegalStateException("Choose a phone shared folder first.");
+                String folderName = safePhoneFolderName(name);
+                String rootId = DocumentsContract.getTreeDocumentId(tree);
+                Uri rootDocument = DocumentsContract.buildDocumentUriUsingTree(tree, rootId);
+                Uri rootFolder = findOrCreatePhoneFolder(rootDocument, folderName);
+                java.util.Map<String, Uri> folders = new java.util.HashMap<>();
+                folders.put("", rootFolder);
+
+                String path = "/api/transfer/folder/list?path=" + queryValue(source);
+                connection = PinnedHttps.open(Uri.parse(connectedUrl).getHost(), connectedPort,
+                        connectedFingerprint, path, preferredWifiNetwork());
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("Authorization", "Bearer " + readStoredToken());
+                int status = connection.getResponseCode();
+                if (status != 200)
+                    throw new IllegalStateException(responseError(readResponse(connection, status),
+                            "Laptop could not list this folder."));
+                JSONObject manifest = new JSONObject(readResponse(connection, status));
+                JSONArray folderEntries = manifest.optJSONArray("folders");
+                if (folderEntries != null) {
+                    for (int index = 0; index < folderEntries.length(); index++) {
+                        if (transferCancelRequested) throw new IllegalStateException("Transfer cancelled.");
+                        String relative = folderEntries.getString(index).replace('\\', '/');
+                        int slash = relative.lastIndexOf('/');
+                        String parentRelative = slash < 0 ? "" : relative.substring(0, slash);
+                        String childName = slash < 0 ? relative : relative.substring(slash + 1);
+                        Uri parent = folders.get(parentRelative);
+                        if (parent == null) throw new IllegalStateException("Could not create phone folder structure.");
+                        Uri child = findOrCreatePhoneFolder(parent, safePhoneFolderName(childName));
+                        folders.put(relative, child);
+                    }
+                }
+                JSONArray fileEntries = manifest.optJSONArray("files");
+                if (fileEntries != null) {
+                    notifyTransferQueueStarted(fileEntries.length());
+                    for (int index = 0; index < fileEntries.length(); index++) {
+                        if (transferCancelRequested) throw new IllegalStateException("Transfer cancelled.");
+                        JSONObject file = fileEntries.getJSONObject(index);
+                        String relative = file.getString("relativePath").replace('\\', '/');
+                        String fileName = file.getString("name");
+                        int slash = relative.lastIndexOf('/');
+                        String parentRelative = slash < 0 ? "" : relative.substring(0, slash);
+                        Uri parent = folders.get(parentRelative);
+                        if (parent == null) throw new IllegalStateException("Could not find the phone destination folder.");
+                        Uri destination = createPhoneFile(parent, fileName);
+                        if (destination == null) throw new IllegalStateException("Could not create " + fileName + " on the phone.");
+                        try {
+                            downloadLaptopFileNow(file.getString("path"), destination, fileName);
+                            successful++;
+                            notifyTransferNativeFileFinished(true, "Saved " + fileName + " to the phone.");
+                        } catch (Exception error) {
+                            failed++;
+                            notifyTransferNativeFileFinished(false,
+                                    error.getMessage() == null ? "Could not save " + fileName : error.getMessage());
+                        }
+                    }
+                }
+            } catch (Exception error) {
+                failed++;
+                notifyTransferNativeFileFinished(false,
+                        error.getMessage() == null ? "Could not copy the folder." : error.getMessage());
+            } finally {
+                activeTransferConnection = null;
+                if (connection != null) connection.disconnect();
+            }
+            notifyTransferQueueFinished(successful, failed, transferCancelRequested);
+        });
+    }
+
+    private Uri findOrCreatePhoneFolder(Uri parent, String name) throws Exception {
+        try (Cursor cursor = getContentResolver().query(
+                DocumentsContract.buildChildDocumentsUriUsingTree(
+                        mobileShareTree(), DocumentsContract.getDocumentId(parent)),
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+            if (cursor != null) {
+                int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                int mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                while (cursor.moveToNext()) {
+                    if (name.equalsIgnoreCase(cursor.getString(nameColumn)) &&
+                            DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(mimeColumn))) {
+                        return DocumentsContract.buildDocumentUriUsingTree(mobileShareTree(), cursor.getString(idColumn));
+                    }
+                }
+            }
+        }
+        return DocumentsContract.createDocument(getContentResolver(), parent,
+                DocumentsContract.Document.MIME_TYPE_DIR, name);
+    }
+
+    private Uri createPhoneFile(Uri parent, String name) throws Exception {
+        String extension = name.contains(".")
+                ? name.substring(name.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT) : "";
+        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+        return DocumentsContract.createDocument(getContentResolver(), parent,
+                mime == null ? "application/octet-stream" : mime, name);
+    }
+
+    private void downloadLaptopFileNow(String source, Uri destination, String name) throws Exception {
+        HttpsURLConnection connection = null;
+        try {
+            String path = "/api/transfer/download?path=" + queryValue(source);
+            connection = PinnedHttps.open(Uri.parse(connectedUrl).getHost(), connectedPort,
+                    connectedFingerprint, path, preferredWifiNetwork());
+            activeTransferConnection = connection;
+            connection.setReadTimeout(30000);
+            connection.setRequestProperty("Authorization", "Bearer " + readStoredToken());
+            int status = connection.getResponseCode();
+            if (status != 200)
+                throw new IllegalStateException(responseError(readResponse(connection, status),
+                        "Laptop could not provide " + name + "."));
+            long received = 0;
+            long length = connection.getContentLengthLong();
+            long startedAt = android.os.SystemClock.elapsedRealtime();
+            try (InputStream input = connection.getInputStream();
+                 OutputStream output = getContentResolver().openOutputStream(destination, "w")) {
+                if (output == null) throw new IllegalStateException("Could not open the phone destination.");
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (transferCancelRequested) throw new IllegalStateException("Transfer cancelled.");
+                    output.write(buffer, 0, count);
+                    received += count;
+                    if (received >= 256 * 1024) {
+                        long elapsed = Math.max(1, android.os.SystemClock.elapsedRealtime() - startedAt);
+                        notifyTransferProgress(name, received, length, received * 1000 / elapsed);
+                        received = 0;
+                        // A non-zero progress reset is preferable to no progress.
+                    }
+                }
+            }
+        } finally {
+            activeTransferConnection = null;
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     private void openFileOnPhone(String path) {
         if (externalPlayerPending || externalPlayerLaunched) return;
         Uri receiver = Uri.parse(connectedUrl);
@@ -1093,6 +1262,12 @@ public class MainActivity extends ComponentActivity {
                 if (selected.isEmpty()) notifyTransferStatus("No phone files were selected.");
                 else uploadPhoneFiles(selected, destination, true);
             } else notifyTransferStatus("File selection cancelled.");
+        } else if (requestCode == REQUEST_UPLOAD_FOLDER) {
+            String destination = pendingUploadFolderDestination;
+            pendingUploadFolderDestination = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && destination != null)
+                uploadPhoneFolder(data.getData(), destination);
+            else notifyTransferStatus("Phone folder selection cancelled.");
         } else if (requestCode == REQUEST_SAVE_FILE) {
             String source = pendingDownloadPath;
             pendingDownloadPath = null;
@@ -1145,6 +1320,126 @@ public class MainActivity extends ComponentActivity {
 
     private void uploadPhoneFile(Uri source, String destination) {
         uploadPhoneFiles(java.util.Collections.singletonList(source), destination, false);
+    }
+
+    private void uploadPhoneFolder(Uri tree, String destination) {
+        transferCancelRequested = false;
+        lastUploadDestination = destination;
+        executor.execute(() -> {
+            HttpsURLConnection connection = null;
+            int successful = 0;
+            int failed = 0;
+            try {
+                String rootId = DocumentsContract.getTreeDocumentId(tree);
+                Uri rootDocument = DocumentsContract.buildDocumentUriUsingTree(tree, rootId);
+                String rootName = "Phone folder";
+                try (Cursor cursor = getContentResolver().query(rootDocument,
+                        new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        String label = cursor.getString(cursor.getColumnIndexOrThrow(
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME));
+                        if (label != null && !label.isEmpty()) rootName = label;
+                    }
+                }
+                rootName = safePhoneFolderName(rootName);
+                createLaptopFolder(destination, rootName);
+                notifyTransferQueueStarted(1);
+                int[] counts = uploadPhoneFolderNow(tree, rootId, destination, rootName, "");
+                successful = counts[0];
+                failed = counts[1];
+            } catch (Exception error) {
+                failed++;
+                notifyTransferNativeFileFinished(false,
+                        error.getMessage() == null ? "Could not send the phone folder." : error.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            notifyTransferQueueFinished(successful, failed, transferCancelRequested);
+        });
+    }
+
+    private int[] uploadPhoneFolderNow(Uri tree, String documentId, String destination,
+                                       String rootName, String relativeFolder) throws Exception {
+        int successful = 0;
+        int failed = 0;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId);
+        try (Cursor cursor = getContentResolver().query(children,
+                new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                }, null, null, null)) {
+            if (cursor == null) throw new IllegalStateException("The selected phone folder could not be read.");
+            int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            int mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            while (cursor.moveToNext()) {
+                if (transferCancelRequested) throw new IllegalStateException("Transfer cancelled.");
+                String childId = cursor.getString(idColumn);
+                String name = cursor.getString(nameColumn);
+                String mime = cursor.getString(mimeColumn);
+                if (childId == null || name == null) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    String childRelative = relativeFolder.isEmpty()
+                            ? safePhoneFolderName(name)
+                            : relativeFolder + "\\" + safePhoneFolderName(name);
+                    createLaptopFolder(destination, rootName + "\\" + childRelative);
+                    int[] counts = uploadPhoneFolderNow(tree, childId, destination, rootName, childRelative);
+                    successful += counts[0];
+                    failed += counts[1];
+                } else {
+                    Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, childId);
+                    String laptopFolder = destination + "\\" + rootName;
+                    if (!relativeFolder.isEmpty()) laptopFolder += "\\" + relativeFolder;
+                    try {
+                        String result = uploadPhoneFileNow(source, laptopFolder, name);
+                        successful++;
+                        notifyTransferNativeFileFinished(true, result);
+                    } catch (Exception error) {
+                        failed++;
+                        notifyTransferNativeFileFinished(false,
+                                error.getMessage() == null ? "Could not send " + name : error.getMessage());
+                    }
+                }
+            }
+        }
+        return new int[]{successful, failed};
+    }
+
+    private String safePhoneFolderName(String name) {
+        if (name == null) return "Phone folder";
+        String safe = name.replaceAll("[<>:\"/\\\\|?*\\u0000-\\u001f]", "_").trim();
+        if (safe.isEmpty() || ".".equals(safe) || "..".equals(safe)) return "Phone folder";
+        if (safe.length() > 255) safe = safe.substring(0, 255);
+        return safe;
+    }
+
+    private void createLaptopFolder(String destination, String relativePath) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("directory", destination);
+        body.put("relativePath", relativePath);
+        HttpsURLConnection connection = null;
+        try {
+            String path = "/api/transfer/folder/create";
+            connection = PinnedHttps.open(Uri.parse(connectedUrl).getHost(), connectedPort,
+                    connectedFingerprint, path, preferredWifiNetwork());
+            connection.setReadTimeout(30000);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Authorization", "Bearer " + readStoredToken());
+            connection.setRequestProperty("Content-Type", "application/json");
+            byte[] payload = body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(payload);
+            }
+            int status = connection.getResponseCode();
+            if (status != 200)
+                throw new IllegalStateException(responseError(readResponse(connection, status),
+                        "Laptop rejected the folder."));
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     private void uploadPhoneFiles(List<Uri> sources, String destination, boolean reportNativeQueue) {

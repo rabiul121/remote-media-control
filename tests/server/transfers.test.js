@@ -197,6 +197,27 @@ const makeUrl = (query) => new URL(`https://receiver.test${query}`);
     );
     transferSettings.update({ pcShareRead: true, pcShareWrite: true });
 
+    const folderRoot = path.join(directory, "Phone Photos");
+    const folderCreate = new CapturedResponse();
+    await route("POST", "/api/transfer/folder/create").handler({
+      req: { resume: () => {} },
+      res: folderCreate,
+      body: { directory, relativePath: "Phone Photos\\Trip" },
+    });
+    assert.equal(folderCreate.status, 200);
+    assert.equal(await fs.promises.stat(path.join(folderRoot, "Trip")).then((info) => info.isDirectory(), () => false), true);
+    await fs.promises.writeFile(path.join(folderRoot, "Trip", "photo.jpg"), Buffer.from("jpeg"));
+    const folderManifest = new CapturedResponse();
+    await route("GET", "/api/transfer/folder/list").handler({
+      req: { headers: {} },
+      res: folderManifest,
+      url: makeUrl("/api/transfer/folder/list?path=" + encodeURIComponent(folderRoot)),
+    });
+    const manifest = JSON.parse(folderManifest.body.toString());
+    assert.equal(manifest.name, "Phone Photos");
+    assert.ok(manifest.folders.includes("Trip"));
+    assert.ok(manifest.files.some((file) => file.relativePath === "Trip/photo.jpg"));
+
     await assert.rejects(
       route("POST", "/api/transfer/open").handler({
         res: new CapturedResponse(),

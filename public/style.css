@@ -1989,8 +1989,12 @@ html[data-theme="light"] .toast { background: #263344; color: #fff; }
 /* Mobile Explorer mode collapses the file list and focuses the remote keys. */
 .file-browser-toggle { display: none; }
 .transfer-help { margin: 0 0 12px; color: var(--muted); line-height: 1.5; }
-.transfer-primary-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+.transfer-primary-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
 .transfer-primary-actions > button { min-width: 0; min-height: 44px; padding: 8px 10px; white-space: normal; }
+@media (max-width: 520px) {
+  .transfer-primary-actions { grid-template-columns: 1fr 1fr; }
+  .transfer-primary-actions > .transfer-tab { grid-column: 1 / -1; }
+}
 .transfer-tab { display: flex; align-items: center; justify-content: center; min-height: 42px; border: 1px solid var(--stroke); border-radius: 12px; background: var(--panel2); color: var(--muted); font: inherit; font-size: 13px; font-weight: 700; text-align: center; }
 .transfer-tab.active { border-color: var(--lime); color: var(--lime-ink); background: var(--lime); }
 .transfer-share-options, .transfer-shortcuts { margin: 12px 0; border: 1px solid var(--stroke); border-radius: 12px; background: var(--panel2); }
@@ -2016,6 +2020,13 @@ html[data-theme="light"] .toast { background: #263344; color: #fff; }
 .transfer-list { display: grid; gap: 7px; margin-top: 10px; }
 .transfer-row { min-width: 0; padding: 10px 12px; border: 1px solid var(--stroke); border-radius: 12px; background: var(--panel2); color: var(--text); }
 .transfer-folder { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; text-align: left; cursor: pointer; }
+.transfer-folder-open { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; justify-content: space-between; gap: 10px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.transfer-folder-actions { flex: 0 0 auto; }
+@media (max-width: 520px) {
+  .transfer-folder { align-items: stretch; flex-direction: column; }
+  .transfer-folder-actions { width: 100%; }
+  .transfer-folder-actions .action-button { width: 100%; }
+}
 .transfer-file { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 9px; }
 .transfer-file-heading { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 4px 9px; min-width: 0; }
 .transfer-name { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }

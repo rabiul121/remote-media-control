@@ -135,18 +135,32 @@ function renderTransferBreadcrumbs(path) {
 }
 
 function addTransferFolder(item, kind) {
-  const button = document.createElement("button");
-  button.className = "transfer-row transfer-folder";
-  button.type = "button";
+  const row = document.createElement("div");
+  row.className = "transfer-row transfer-folder";
+  const open = document.createElement("button");
+  open.className = "transfer-folder-open";
+  open.type = "button";
   const label = document.createElement("span");
   label.className = "transfer-name";
   label.textContent = (kind === "drive" ? "▣ " : "▰ ") + item.name;
   const detail = document.createElement("span");
   detail.className = "transfer-detail";
   detail.textContent = kind === "drive" ? item.path : "Folder";
-  button.append(label, detail);
-  button.addEventListener("click", () => loadTransferFolder(item.path));
-  $("#transfer-list").append(button);
+  open.append(label, detail);
+  open.addEventListener("click", () => loadTransferFolder(item.path));
+  row.append(open);
+  if (kind !== "drive" && secureCredential && secureCredential.saveLaptopFolderToMobile) {
+    const actions = document.createElement("div");
+    actions.className = "transfer-folder-actions";
+    const save = transferButton("Save folder to phone", () => saveLaptopFolderToMobile(item));
+    save.disabled = !pcShareRead || !mobileShareWrite;
+    actions.append(save);
+    row.append(actions);
+  }
+  row.addEventListener("click", (event) => {
+    if (!event.target.closest("button")) loadTransferFolder(item.path);
+  });
+  $("#transfer-list").append(row);
 }
 
 function addPcFile(item) {
@@ -344,6 +358,7 @@ async function loadTransferSettings() {
   $("#transfer-pc-share-label").textContent = pcShareFolder;
   $("#transfer-destination").textContent = "To PC share: " + pcShareFolder;
   $("#transfer-upload").disabled = !pcShareWrite;
+  $("#transfer-folder-upload").disabled = !pcShareWrite;
   $("#transfer-set-pc-share").disabled = false;
   let mobileAccess = {};
   try {
@@ -408,6 +423,16 @@ function startPhoneFilePicker() {
     return;
   }
   $("#transfer-file-input").click();
+}
+
+function startPhoneFolderPicker() {
+  if (!pcShareFolder || !pcShareWrite) return;
+  if (secureCredential && secureCredential.pickUploadFolder) {
+    setTransferStatus("Choose a folder on your phone…");
+    secureCredential.pickUploadFolder(pcShareFolder);
+    return;
+  }
+  $("#transfer-folder-input").click();
 }
 
 async function setCurrentPcShare() {
@@ -494,9 +519,103 @@ function uploadFromBrowser(files) {
   })));
 }
 
+function uploadFolderFromBrowser(files) {
+  if (!files.length || !pcShareFolder || !pcShareWrite) return;
+  const firstRelative = files[0].webkitRelativePath || files[0].name;
+  const rootName = firstRelative.split("/")[0] || "Phone folder";
+  const entries = Array.from(files).map((file) => {
+    const relative = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
+    const parts = relative.split("/").filter(Boolean);
+    parts.shift();
+    const fileName = parts.pop() || file.name;
+    return { file, fileName, relativeFolder: parts.join("\\") };
+  });
+  runTransferQueue([{
+    name: rootName,
+    start: async () => {
+      try {
+        await request("/api/transfer/folder/create", {
+          method: "POST",
+          body: JSON.stringify({ directory: pcShareFolder, relativePath: rootName }),
+        });
+        const folderPaths = new Set(entries.map((entry) => entry.relativeFolder).filter(Boolean));
+        for (const relativeFolder of folderPaths) {
+          await request("/api/transfer/folder/create", {
+            method: "POST",
+            body: JSON.stringify({
+              directory: pcShareFolder,
+              relativePath: rootName + "\\" + relativeFolder,
+            }),
+          });
+        }
+        for (let index = 0; index < entries.length; index++) {
+          const entry = entries[index];
+          const directory = folderRelativePath(pcShareFolder, rootName, entry.relativeFolder);
+          await uploadBrowserFolderFile(entry.file, directory, entry.fileName);
+          transferProgress(entry.fileName, index + 1, entries.length, 0);
+        }
+        transferFinished(true, `Sent folder ${rootName} (${entries.length} file${entries.length === 1 ? "" : "s"}).`);
+      } catch (error) {
+        transferFinished(false, error.message);
+      }
+    },
+  }]);
+}
+
+function folderRelativePath(base, rootName, relative) {
+  return base + (relative ? "\\" + rootName + "\\" + relative : "\\" + rootName);
+}
+
+async function uploadBrowserFolderFile(file, directory, fileName) {
+  const query = new URLSearchParams({ directory, name: fileName });
+  const response = await fetch("/api/transfer/upload?" + query, {
+    method: "PUT",
+    headers: {
+      "Authorization": token ? "Bearer " + token : "",
+      "Content-Type": "application/octet-stream",
+    },
+    body: file,
+  });
+  if (!response.ok) {
+    let message = "File transfer failed.";
+    try { message = (await response.json()).error || message; } catch {}
+    throw new Error(message);
+  }
+}
+
 function uploadFinished(success, message) {
   transferFinished(success, message);
   if (success) loadTransferFolder(transferPath);
+}
+
+function uploadFilesToDirectory(files, directory) {
+  runTransferQueue(Array.from(files).map((file) => ({
+    name: file.name,
+    start: () => {
+      const query = new URLSearchParams({ directory, name: file.name });
+      const xhr = new XMLHttpRequest();
+      const startedAt = performance.now();
+      transferQueueCancel = () => xhr.abort();
+      xhr.open("PUT", "/api/transfer/upload?" + query);
+      xhr.setRequestHeader("Authorization", token ? "Bearer " + token : "");
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = (event) => {
+        const elapsed = Math.max(1, performance.now() - startedAt);
+        transferProgress(file.name, event.loaded, event.lengthComputable ? event.total : 0,
+          Math.round(event.loaded * 1000 / elapsed));
+      };
+      xhr.onload = () => {
+        let response = {};
+        try { response = JSON.parse(xhr.responseText); } catch {}
+        window.remoteTransferFinished(xhr.status === 201, xhr.status === 201
+          ? `Sent ${file.name} (${formatBytes(response.bytes)}).`
+          : (response.error || "File transfer failed."));
+      };
+      xhr.onerror = () => window.remoteTransferFinished(false, "Network error while sending " + file.name + ".");
+      xhr.onabort = () => window.remoteTransferFinished(false, "Transfer cancelled: " + file.name + ".");
+      xhr.send(file);
+    },
+  })));
 }
 
 async function openPcFile(item) {
@@ -543,6 +662,19 @@ function saveLaptopFileToMobile(item) {
   }
   setTransferStatus("Copying " + item.name + " to the mobile share…");
   secureCredential.saveLaptopFileToMobile(item.path, item.name, "");
+}
+
+function saveLaptopFolderToMobile(item) {
+  if (!pcShareRead || !mobileShareWrite) {
+    setTransferStatus("PC reading or mobile saving is turned off in Share folders and access.", true);
+    return;
+  }
+  if (!secureCredential || !secureCredential.saveLaptopFolderToMobile || !mobileShareLabel) {
+    setTransferStatus("Choose a mobile shared folder in the Android app first.", true);
+    return;
+  }
+  setTransferStatus("Copying folder " + item.name + " to the phone…");
+  secureCredential.saveLaptopFolderToMobile(item.path, item.name, "");
 }
 
 async function downloadLaptopFile(item) {
@@ -703,6 +835,7 @@ $("#transfer-set-mobile-share").addEventListener("click", () => {
   else setTransferStatus("Choose a mobile shared folder in the Android app.", true);
 });
 $("#transfer-upload").addEventListener("click", startPhoneFilePicker);
+$("#transfer-folder-upload").addEventListener("click", startPhoneFolderPicker);
 $("#transfer-bulk-action").addEventListener("click", () => {
   const items = [...selectedTransferFiles.values()];
   if (!items.length) return;
@@ -737,6 +870,10 @@ $("#transfer-search").addEventListener("input", applyTransferFilters);
 $("#transfer-category").addEventListener("change", applyTransferFilters);
 $("#transfer-file-input").addEventListener("change", (event) => {
   uploadFromBrowser(event.target.files || []);
+  event.target.value = "";
+});
+$("#transfer-folder-input").addEventListener("change", (event) => {
+  uploadFolderFromBrowser(event.target.files || []);
   event.target.value = "";
 });
 renderTransferShortcuts();

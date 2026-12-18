@@ -25,6 +25,7 @@ async function boot({ token = "tok", appsFail = false, player = "", statePlayers
     saveToken: () => {},
     clearToken: () => {},
     pickUploadFile: (destination) => bridgeCalls.push({ action: "upload", destination }),
+    pickUploadFolder: (destination) => bridgeCalls.push({ action: "upload-folder", destination }),
     downloadFile: (path) => bridgeCalls.push({ action: "download", path }),
     openFileOnPhone: (path) => bridgeCalls.push({ action: "player", path }),
     getMobileShareLabel: () => "Phone Share",
@@ -35,6 +36,7 @@ async function boot({ token = "tok", appsFail = false, player = "", statePlayers
     openMobileFile: (id) => bridgeCalls.push({ action: "open-mobile-file", id }),
     sendMobileFileToPc: (id, destination) => bridgeCalls.push({ action: "send-mobile-file", id, destination }),
     saveLaptopFileToMobile: (path, name, id) => bridgeCalls.push({ action: "save-mobile-share", path, name, id }),
+    saveLaptopFolderToMobile: (path, name, id) => bridgeCalls.push({ action: "save-mobile-folder", path, name, id }),
     cancelTransferQueue: () => bridgeCalls.push({ action: "cancel-transfers" }),
     retryFailedUploads: () => bridgeCalls.push({ action: "retry-uploads" }),
   };
@@ -197,6 +199,13 @@ const $ = (d, s) => d.querySelector(s);
     "only the PC browser remains, beside the direct Send files to PC action");
   ok($(d, "#transfer-file-input").multiple && !$(d, "#transfer-drives").disabled,
     "the simple upload picker allows multiple files and the Drives shortcut is available");
+  ok($(d, "#transfer-folder-upload").textContent === "Send folder to PC" &&
+    $(d, "#transfer-folder-input").hasAttribute("webkitdirectory"),
+    "a dedicated folder upload action is available");
+  $(d, "#transfer-folder-upload").click();
+  ok(bridgeCalls.some(call => call.action === "upload-folder" &&
+    call.destination === "C:\\RemoteDeck Share"),
+    "phone folder upload opens the native Android folder picker");
   $(d, "#transfer-category").value = "Photos";
   $(d, "#transfer-category").dispatchEvent(new w.Event("change"));
   ok($(d, "#transfer-list .transfer-file[data-category='Documents']").dataset.categoryFiltered === "true" &&

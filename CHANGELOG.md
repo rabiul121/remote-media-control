@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.3
+
+- Transfer: added folder uploads from Android and folder downloads/copies into the mobile share.
+- Transfer: added a dedicated Send folder to PC action and Save folder to phone actions for PC folders.
+
 ## 1.6.2
 
 - Transfer: removed the non-working Browse Mobile Files tab; placed Browse PC Files beside Send files to PC.

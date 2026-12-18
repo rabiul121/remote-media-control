@@ -185,6 +185,81 @@ async function sendFile(req, res, url, disposition) {
   await pipeline(fs.createReadStream(file, { start, end }), res);
 }
 
+function safeFolderSegment(name) {
+  return typeof name === "string" && safeFilename(name);
+}
+
+async function createFolder(req, res, body) {
+  requireShareAccess("pcShareWrite", "Sending folders to the PC is turned off.", req);
+  const directory = typeof body?.directory === "string" ? body.directory : "";
+  const relativePath = typeof body?.relativePath === "string" ? body.relativePath : "";
+  if (!directory || directory.length > 4096 || !path.isAbsolute(directory) ||
+      relativePath.length > 4096) {
+    req.resume();
+    throw new TransferError(400, "Choose a valid laptop destination folder.");
+  }
+  const base = path.resolve(directory);
+  const baseInfo = await fs.promises.stat(base).catch(() => null);
+  if (!baseInfo || !baseInfo.isDirectory()) {
+    req.resume();
+    throw new TransferError(400, "The selected laptop destination is not a folder.");
+  }
+  const parts = relativePath.split(/[\\/]+/).filter(Boolean);
+  if (parts.length === 0) return json(res, 200, { path: base });
+  if (!parts.every(safeFolderSegment)) {
+    req.resume();
+    throw new TransferError(400, "The phone folder contains an invalid name.");
+  }
+  const target = path.resolve(base, ...parts);
+  if (target !== base && !target.startsWith(base + path.sep)) {
+    req.resume();
+    throw new TransferError(400, "The phone folder cannot be placed outside the PC share.");
+  }
+  await fs.promises.mkdir(target, { recursive: true });
+  return json(res, 200, { path: target });
+}
+
+async function listFolder(req, res, url) {
+  requireShareAccess("pcShareRead", "PC folder sharing is turned off.");
+  const value = url.searchParams.get("path");
+  if (!value || value.length > 4096 || !path.isAbsolute(value))
+    throw new TransferError(400, "Choose a valid laptop folder.");
+  const root = path.resolve(value);
+  const info = await fs.promises.stat(root).catch(() => null);
+  if (!info || !info.isDirectory())
+    throw new TransferError(404, "That laptop folder is not available.");
+
+  const folders = [];
+  const files = [];
+  let visited = 0;
+  async function walk(current, relative) {
+    if (visited++ > 100000) throw new TransferError(413, "This folder has too many items to transfer.");
+    const entries = await fs.promises.readdir(current, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name === "." || entry.name === "..") continue;
+      const absolute = path.join(current, entry.name);
+      const childRelative = relative ? relative + "/" + entry.name : entry.name;
+      if (entry.isDirectory()) {
+        folders.push(childRelative);
+        await walk(absolute, childRelative);
+      } else if (entry.isFile()) {
+        const fileInfo = await fs.promises.stat(absolute).catch(() => null);
+        if (fileInfo && fileInfo.isFile()) {
+          files.push({
+            name: entry.name,
+            relativePath: childRelative,
+            path: absolute,
+            bytes: fileInfo.size,
+          });
+        }
+      }
+    }
+  }
+  await walk(root, "");
+  return json(res, 200, { name: path.basename(root), folders, files });
+}
+
 async function uploadFile(req, res, url) {
   requireShareAccess("pcShareWrite", "Sending files to the PC is turned off.", req);
   const directory = url.searchParams.get("directory");
@@ -241,6 +316,7 @@ async function uploadFile(req, res, url) {
         throw copyError;
       }
     }
+
     return json(res, 201, { name: filename, bytes: received });
   } finally {
     await fs.promises.unlink(temporary).catch(() => {});
@@ -281,6 +357,14 @@ module.exports = [
       await ps("control", { action: "openTransferFile", path: file });
       return json(res, 200, { ok: true });
     },
+  },
+  {
+    method: "POST", path: "/api/transfer/folder/create", auth: true,
+    handler: ({ req, res, body }) => createFolder(req, res, body),
+  },
+  {
+    method: "GET", path: "/api/transfer/folder/list", auth: true,
+    handler: ({ req, res, url }) => listFolder(req, res, url),
   },
   { method: "HEAD", path: "/api/transfer/download", auth: true, handler: ({ req, res, url }) => sendFile(req, res, url, "attachment") },
   { method: "HEAD", path: "/api/transfer/stream", auth: true, handler: ({ req, res, url }) => sendFile(req, res, url, "inline") },

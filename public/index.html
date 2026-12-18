@@ -447,6 +447,7 @@
             <div class="transfer-primary-actions">
               <div id="transfer-pc-tab" class="transfer-tab active" role="heading" aria-level="3">Browse PC Files</div>
               <button id="transfer-upload" class="action-button primary" type="button" disabled>Send files to PC</button>
+              <button id="transfer-folder-upload" class="action-button primary" type="button" disabled>Send folder to PC</button>
             </div>
             <div id="transfer-progress-row" class="transfer-progress-row hidden">
               <progress id="transfer-progress" max="100" value="0" aria-label="Transfer progress"></progress>
@@ -484,6 +485,7 @@
               </div>
             </details>
             <input id="transfer-file-input" type="file" class="hidden" multiple />
+            <input id="transfer-folder-input" type="file" class="hidden" webkitdirectory directory multiple />
             <div class="transfer-file-filters">
               <input id="transfer-search" type="search" placeholder="Search files in this folder" aria-label="Search current folder" />
               <select id="transfer-category" aria-label="Filter by file type">
